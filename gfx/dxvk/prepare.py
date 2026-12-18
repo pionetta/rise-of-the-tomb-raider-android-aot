@@ -143,7 +143,13 @@ for feat in ("independentBlend", "multiViewport", "shaderImageGatherExtended", "
              "geometryShader", "shaderStorageImageWriteWithoutFormat",
              "depthClamp", "depthBiasClamp", "fillModeNonSolid", "sampleRateShading",
              "shaderClipDistance", "shaderCullDistance", "occlusionQueryPrecise", "fullDrawIndexUint32",
-             "logicOp", "variableMultisampleRate", "vertexPipelineStoresAndAtomics"):
+             "logicOp", "variableMultisampleRate", "vertexPipelineStoresAndAtomics",
+             # Mali-G720 (19 Dec 2026): no textureCompressionBC (ASTC/ETC2 only),
+             # and it was the sole remaining hard requirement blocking every
+             # feature level (clip/cull/nonSolid above are already relaxed).
+             # Enable BC only when present; BC texture creation on BC-less GPUs
+             # is the next bring-up step, device creation must not fail first.
+             "textureCompressionBC"):
     m = re.search(r"\n( +enabled\.core\.features\.%s +)= VK_TRUE;" % feat, (args.output / D).read_text())
     if not m:
         raise SystemExit("Patch mismatch: %s: %s" % (D, feat))
@@ -186,6 +192,7 @@ replace(D, "      enabled.core.features.vertexPipelineStoresAndAtomics        = 
         "      if (!f.vertexPipelineStoresAndAtomics) m += \" vertexPipelineStoresAndAtomics\";\n"
         "      if (!f.multiDrawIndirect) m += \" multiDrawIndirect\";\n"
         "      if (!f.tessellationShader) m += \" tessellationShader\";\n"
+        "      if (!f.textureCompressionBC) m += \" textureCompressionBC\";\n"
         "      if (!supported.shaderDrawParameters.shaderDrawParameters) m += \" shaderDrawParameters\";\n"
         "      if (!supported.extTransformFeedback.transformFeedback) m += \" transformFeedback\";\n"
         "      if (!m.empty()) Logger::warn(str::format(\"tm: GPU lacks optional features:\", m));\n"

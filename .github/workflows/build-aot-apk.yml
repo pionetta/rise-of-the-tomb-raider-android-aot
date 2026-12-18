@@ -6,7 +6,7 @@ name: Build AOT APK (boot test)
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, fix/dxvk-mali]
 permissions:
   contents: read
   packages: write
@@ -32,7 +32,7 @@ jobs:
         env:
           DF_HASH: ${{ hashFiles('docker/Dockerfile') }}
         run: |
-          IMAGE="ghcr.io/rinto02/rise-of-the-tomb-raider-android-aot-builder"
+          IMAGE="ghcr.io/${{ github.repository_owner }}/rise-of-the-tomb-raider-android-aot-builder"
           TAG="df-${DF_HASH:0:16}"
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -122,22 +122,43 @@ jobs:
       # Stable signing (SOTTR pattern): persistent keystore from repo
       # secrets so every APK installs in-place over the previous build
       # without wiping imported game data. Fail loudly, never ephemeral.
+      # Fork fallback: restore a cached test keystore when no secret is set,
+      # so test builds keep one signature across runs until cache eviction.
+      - name: Restore cached test keystore (fork fallback)
+        id: ks-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: work/release.keystore
+          key: rottr-test-keystore-v1
       - name: Restore stable signing keystore from secrets
         env:
           ROTTR_KEYSTORE_BASE64: ${{ secrets.ROTTR_KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$ROTTR_KEYSTORE_BASE64" ]; then
-            echo "::error::ROTTR_KEYSTORE_BASE64 secret missing — refusing ephemeral signing key (would break in-place updates)."
-            exit 1
-          fi
           mkdir -p work
-          printf '%s' "$ROTTR_KEYSTORE_BASE64" | base64 -d > work/release.keystore
+          if [ -n "$ROTTR_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ROTTR_KEYSTORE_BASE64" | base64 -d > work/release.keystore
+            echo "Stable signing keystore restored from secret."
+          elif [ -s work/release.keystore ]; then
+            echo "::warning::No keystore secret; reusing cached test keystore (fork test builds only)."
+          else
+            echo "::warning::No keystore secret; generating cached test keystore (fork test builds only)."
+            keytool -genkeypair -v -keystore work/release.keystore -storetype PKCS12 \
+              -storepass android -keypass android -alias rottrrecomp \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=ROTTRRecompAndroid, O=ForkTestBuild" >/dev/null 2>&1
+          fi
           test -s work/release.keystore
-          echo "Stable signing keystore restored ($(stat -c%s work/release.keystore) bytes)."
+          echo "Signing keystore ready ($(stat -c%s work/release.keystore) bytes)."
+      - name: Save cached test keystore (fork fallback)
+        if: steps.ks-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/release.keystore
+          key: rottr-test-keystore-v1
       - name: Build AOT-only APK
         env:
-          ROTTR_KEYSTORE_PASSWORD: ${{ secrets.ROTTR_KEYSTORE_PASSWORD }}
-          ROTTR_KEY_PASSWORD: ${{ secrets.ROTTR_KEY_PASSWORD }}
+          ROTTR_KEYSTORE_PASSWORD: ${{ secrets.ROTTR_KEYSTORE_PASSWORD || 'android' }}
+          ROTTR_KEY_PASSWORD: ${{ secrets.ROTTR_KEY_PASSWORD || 'android' }}
         run: |
           docker run --rm -v "$PWD:/w" -w /w \
             -e ROTTR_VERSION_CODE=$((1000 + ${{ github.run_number }})) \

@@ -712,9 +712,16 @@ static void seed_rottr_config(const char *userdir, int sw, int sh, int fps_cap, 
     int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (auto_il ? 1 : 0);
     const char *fsr_env = getenv("HP_ROTTR_FSR");
     int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
+    /* Launcher Anti-Aliasing row (restored from v0.2.0 gfx-clarity): overrides
+     * the preset's PCAntiAliasing (0=Off, 1=FXAA, 2=SMAA); auto = preset. */
+    const char *aa_env = getenv("W64_GFX_AA");
+    int aa_ovr = -1;
+    if (aa_env && strcmp(aa_env, "off") == 0) aa_ovr = 0;
+    else if (aa_env && strcmp(aa_env, "fxaa") == 0) aa_ovr = 1;
+    else if (aa_env && strcmp(aa_env, "smaa") == 0) aa_ovr = 2;
     char want_sig[128], have_sig[128] = "";
-    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:core1\n",
-             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr);
+    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:a%d:core1\n",
+             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr, aa_ovr);
     FILE *mf = fopen(mp, "rb");
     if (mf) {
         size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
@@ -757,6 +764,7 @@ static void seed_rottr_config(const char *userdir, int sw, int sh, int fps_cap, 
     }
     if (is_panvk && tex > 2) tex = 2; /* PanVK: cap texture pool at 0.5 GB to avoid ~2.7 GB VRAM OOM */
     if (fsr_ovr >= 0 && fsr_ovr <= 4) fsr = fsr_ovr;
+    if (aa_ovr >= 0) aa = aa_ovr;
     /* Always use PCFrame_Rate=2 (Variable) in the game so the precision monotonic pacer in
      * hp_native_present() is the single source of truth for 30/60 FPS pacing (avoids double-limiting
      * with the game's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */

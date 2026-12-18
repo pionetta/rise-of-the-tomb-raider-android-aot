@@ -143,6 +143,12 @@
     <string name="label_preset">Preset</string>
     <string name="label_resolution">Resolution</string>
     <string name="label_framerate">Frame Rate</string>
+    <string name="label_aa">Anti-Aliasing</string>
+    <string name="setting_aa">Anti-Aliasing: %1$s</string>
+    <string name="aa_auto">Auto (Preset)</string>
+    <string name="aa_off">Off</string>
+    <string name="aa_fxaa">FXAA</string>
+    <string name="aa_smaa">SMAA</string>
     <string name="label_vulkan">Vulkan Driver</string>
     <string name="label_hud">HUD</string>
     <string name="label_touch">Touch Controls</string>

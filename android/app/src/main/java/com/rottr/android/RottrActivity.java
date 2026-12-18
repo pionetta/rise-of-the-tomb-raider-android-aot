@@ -496,6 +496,8 @@ public class RottrActivity extends SDLActivity {
         int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
+        String gfxAa = (in != null && in.hasExtra("gfx_aa")) ? in.getStringExtra("gfx_aa") : prefs.getString(Launcher.PREF_AA, "auto");
+        nativeSetenv("W64_GFX_AA", gfxAa);
         /* core-only-v1: no perf/gfx/ZeroFG env; DXVK and game defaults. */
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */

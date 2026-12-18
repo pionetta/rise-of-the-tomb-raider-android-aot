@@ -60,6 +60,7 @@ public class Launcher extends Activity {
     static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
+    static final String PREF_AA = "gfx_aa";        // auto | off | fxaa | smaa (v0.2.0 gfx-clarity row, restored)
     static final String PREF_TOUCH = "touch_mode"; // legacy only, deleted: touch is always on
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
@@ -93,7 +94,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private IceRow presetBtn, resBtn, fpsBtn, aaBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -284,6 +285,14 @@ public class Launcher extends Activity {
         fpsBtn.valueText = getString(fps == 30 ? R.string.fps_30 : fps == 90 ? R.string.fps_90
                 : fps == 120 ? R.string.fps_120 : R.string.fps_60);
         fpsBtn.valueSprite = "val_fps_" + (fps == 30 || fps == 90 || fps == 120 ? fps : 60);
+        String aa = p.getString(PREF_AA, "auto");
+        int aaStr = R.string.aa_auto;
+        if ("off".equals(aa)) aaStr = R.string.aa_off;
+        else if ("fxaa".equals(aa)) aaStr = R.string.aa_fxaa;
+        else if ("smaa".equals(aa)) aaStr = R.string.aa_smaa;
+        aaBtn.setText(getString(R.string.setting_aa, getString(aaStr)));
+        aaBtn.valueText = getString(aaStr);
+        aaBtn.valueSprite = null; // no sprite in core-only assets; live text
         if (hudBtn != null) {
             boolean hud = p.getBoolean(PREF_HUD, true);
             hudBtn.setText(getString(R.string.setting_hud, getString(hud ? R.string.hud_on : R.string.hud_off)));
@@ -312,7 +321,7 @@ public class Launcher extends Activity {
         drvBtn.valueSprite = selCustom != null ? null
                 : "turnip".equals(drvMode) ? "val_drv_turnip"
                 : "system".equals(drvMode) ? "val_drv_system" : "val_auto";
-        for (IceRow r : new IceRow[]{presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, padPopupBtn, drvBtn}) {
+        for (IceRow r : new IceRow[]{presetBtn, resBtn, fpsBtn, aaBtn, hudBtn, touchBtn, padPopupBtn, drvBtn}) {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
@@ -353,6 +362,10 @@ public class Launcher extends Activity {
     private void cycleRes(int dir) {
         cycleStringPref(PREF_RES, defaultRes(),
                 new String[]{"540", "720", "900", "1080", "native"}, dir);
+    }
+
+    private void cycleAa(int dir) {
+        cycleStringPref(PREF_AA, "auto", new String[]{"auto", "off", "fxaa", "smaa"}, dir);
     }
 
     private void cycleFps(int dir) {
@@ -433,6 +446,7 @@ public class Launcher extends Activity {
         sb.append("Launcher Settings: res=").append(p.getString(PREF_RES, defaultRes()))
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
+          .append(" aa=").append(p.getString(PREF_AA, "auto"))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" touch=always-on")
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
@@ -1510,6 +1524,7 @@ public class Launcher extends Activity {
         presetBtn = featureButton(0, v -> cyclePreset(1));
         resBtn = featureButton(0, v -> cycleRes(1));
         fpsBtn = featureButton(0, v -> cycleFps(1));
+        aaBtn = featureButton(0, v -> cycleAa(1));
         hudBtn = featureButton(0, v -> togglePref(PREF_HUD, true));
         drvBtn = featureButton(0, v -> cycleDriver(1));
         importDrvBtn = featureButton(R.string.btn_import_driver, v -> pickDriver());
@@ -1572,6 +1587,7 @@ public class Launcher extends Activity {
         setupRow(presetBtn, "ic_gear", "lbl_preset", R.string.label_preset, MODE_CHEV);
         setupRow(resBtn, "ic_monitor", "lbl_resolution", R.string.label_resolution, MODE_CHEV);
         setupRow(fpsBtn, "ic_gauge", "lbl_framerate", R.string.label_framerate, MODE_CHEV);
+        setupRow(aaBtn, "ic_monitor", null, R.string.label_aa, MODE_CHEV);
         setupRow(drvBtn, "ic_chip", "lbl_vulkan", R.string.label_vulkan, MODE_CHEV);
         setupRow(hudBtn, "ic_hud", "lbl_hud", R.string.label_hud, MODE_CHEV);
         setupRow(touchBtn, "ic_touch", "lbl_touch", R.string.label_touch, MODE_CHEV);
@@ -1607,6 +1623,7 @@ public class Launcher extends Activity {
         addFeature(pageGfx, presetBtn, 132, 12);
         addFeature(pageGfx, resBtn, 132, 12);
         addFeature(pageGfx, fpsBtn, 132, 12);
+        addFeature(pageGfx, aaBtn, 132, 12);
         addFeature(pageGfx, drvBtn, 132, 12);
         addFeature(pageGfx, hudBtn, 132, 12);
 
@@ -1677,13 +1694,14 @@ public class Launcher extends Activity {
         cyclers.put(presetBtn, this::cyclePreset);
         cyclers.put(resBtn, this::cycleRes);
         cyclers.put(fpsBtn, this::cycleFps);
+        cyclers.put(aaBtn, this::cycleAa);
         cyclers.put(hudBtn, d -> togglePref(PREF_HUD, true));
         cyclers.put(drvBtn, this::cycleDriver);
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
-        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, fpsBtn, drvBtn, hudBtn)));
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, fpsBtn, aaBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
                 touchBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
@@ -1981,6 +1999,7 @@ public class Launcher extends Activity {
         i.putExtra("res_mode", p.getString(PREF_RES, defaultRes()));
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
+        i.putExtra("gfx_aa", p.getString(PREF_AA, "auto"));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);

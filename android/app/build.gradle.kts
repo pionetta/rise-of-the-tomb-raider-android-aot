@@ -6,14 +6,14 @@ android {
     ndkVersion = "27.3.13750724"
     buildToolsVersion = "35.0.0"
     defaultConfig {
-        applicationId = "com.rottr.android"
+        applicationId = "com.rottr.android.mali"
         minSdk = 29
         targetSdk = 35
         // CI sets ROTTR_VERSION_CODE=1000+run_number so every build is a
         // strictly newer versionCode and installs as an in-place update
         // (same stable signing key) without wiping imported game data.
         versionCode = System.getenv("ROTTR_VERSION_CODE")?.toIntOrNull() ?: 19
-        versionName = "0.1.0"
+        versionName = "0.1.0-mali"
         ndk { abiFilters += "arm64-v8a" }
         val isLazy = System.getenv("ROTTR_LAZY_JIT") != "0"
         buildConfigField("boolean", "LAZY_JIT", isLazy.toString())

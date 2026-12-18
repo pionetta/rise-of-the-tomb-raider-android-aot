@@ -1894,7 +1894,7 @@ public class Launcher extends Activity {
                 targetKind,
                 GameImporter.freeBytes(target) / 1e9,
                 target.getAbsolutePath(),
-                obb != null ? obb.getAbsolutePath() : "Android/obb/com.rottr.android",
+                obb != null ? obb.getAbsolutePath() : "Android/obb/com.rottr.android.mali",
                 saveDir(this).getAbsolutePath(),
                 userDir(this).getAbsolutePath()));
 

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Rise of the Tomb Raider</string>
+    <string name="app_name">ROTTR Mali (Uji)</string>
     <string name="subtitle_lazy">Clean-Room AOT (no JIT) for Android (v%1$s)</string>
     <string name="subtitle_aot">ARM64 AOT + AOT (no JIT) Fallback for Android (v%1$s)</string>
     <string name="btn_play">Play</string>

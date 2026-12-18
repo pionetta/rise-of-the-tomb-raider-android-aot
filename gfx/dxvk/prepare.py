@@ -2026,6 +2026,66 @@ replace("src/d3d11/d3d11_swapchain.cpp",
         "        m_swapImageView, HpCutSrcRect());\n")
 
 
+
+# ---- Mali (ARM vendor 0x13B5): minimal pNext chains in adapter queries ----
+# POCO X8 Pro / Mali-G720 MC8 / Android 16 (19 Dec 2026): crash signal 11
+# addr 0x28 inside libdxvk_dxgi.so during CreateDXGIFactory, before any DXVK
+# log line, identical for every launcher setting. DxvkInstance construction
+# queries adapter properties/features through long pNext chains of optional
+# extension structs; several Mali proprietary drivers fault on such chains
+# for extensions they advertise but do not fully implement. On ARM vendor
+# devices keep only core + device-id + subgroup (properties) and core +
+# shader-draw-parameters (features); optional extension structs stay zeroed,
+# which DXVK already treats as "not supported". Adreno path unchanged.
+# HP_DXVK_MALI_FULL_CHAIN=1 restores the full chain for A/B testing.
+replace("src/dxvk/dxvk_adapter.cpp",
+        "    // Query info now so that we have basic device properties available\n"
+        "    m_vki->vkGetPhysicalDeviceProperties2(m_handle, &m_deviceInfo.core);\n",
+        "    // Query info now so that we have basic device properties available\n"
+        "    m_vki->vkGetPhysicalDeviceProperties2(m_handle, &m_deviceInfo.core);\n"
+        "    const bool hpMali = m_deviceInfo.core.properties.vendorID == 0x13B5\n"
+        "      && !env::getEnvVar(\"HP_DXVK_MALI_FULL_CHAIN\").size();\n"
+        "    if (hpMali)\n"
+        "      Logger::warn(str::format(\"hp-mali: minimal property/feature chains for '\",\n"
+        "        m_deviceInfo.core.properties.deviceName, \"' vendor=\",\n"
+        "        std::hex, m_deviceInfo.core.properties.vendorID));\n")
+for ext in ["VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME",
+            "VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME",
+            "VK_EXT_ROBUSTNESS_2_EXTENSION_NAME",
+            "VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME",
+            "VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME",
+            "VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME",
+            "VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME",
+            "VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME"]:
+    replace("src/dxvk/dxvk_adapter.cpp",
+            f"    if (m_deviceExtensions.supports({ext})) {{",
+            f"    if (!hpMali && m_deviceExtensions.supports({ext})) {{")
+
+
+# Mali minimal feature chain (see property-chain note above): keep core +
+# shader-draw-parameters only; optional feature structs stay zeroed.
+replace("src/dxvk/dxvk_adapter.cpp",
+        "  void DxvkAdapter::queryDeviceFeatures() {\n",
+        "  void DxvkAdapter::queryDeviceFeatures() {\n"
+        "    const bool hpMali = m_deviceInfo.core.properties.vendorID == 0x13B5\n"
+        "      && !env::getEnvVar(\"HP_DXVK_MALI_FULL_CHAIN\").size();\n")
+for ext in ["VK_EXT_4444_FORMATS_EXTENSION_NAME",
+            "VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME",
+            "VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME",
+            "VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME",
+            "VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME",
+            "VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME",
+            "VK_EXT_ROBUSTNESS_2_EXTENSION_NAME",
+            "VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME",
+            "VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME",
+            "VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME"]:
+    replace("src/dxvk/dxvk_adapter.cpp",
+            f"    if (m_deviceExtensions.supports({ext})) {{",
+            f"    if (!hpMali && m_deviceExtensions.supports({ext})) {{")
+replace("src/dxvk/dxvk_adapter.cpp",
+        "    if (m_deviceExtensions.supports(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME) >= 3) {",
+        "    if (!hpMali && m_deviceExtensions.supports(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME) >= 3) {")
+
 (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-rottr-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")
 (args.output / "PREPARE_SHA256").write_text(hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest() + "\n")

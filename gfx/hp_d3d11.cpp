@@ -667,7 +667,12 @@ extern "C" int32_t hp_dxgi_create_factory(uint32_t flags, const void* riid, void
     if (!riid || !out) return E_INVALIDARG;
     std::lock_guard<std::mutex> lk(g_dxgi_factory_mu);
     if (!g_dxgi_factory) {
+        // hp-mali: bracket DXVK instance/adapter creation so the exported log
+        // pinpoints a driver fault inside CreateDXGIFactory (Mali-G720 crash
+        // 19 Dec 2026 left no DXVK line at all). Error level = always kept.
+        w64_log_error("[dxgi] hp-mali CreateDXGIFactory begin flags %#x", flags);
         HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&g_dxgi_factory));
+        w64_log_error("[dxgi] hp-mali CreateDXGIFactory end hr %#x factory %p", unsigned(hr), g_dxgi_factory);
         w64_log("[dxgi] CreateDXGIFactory(flags %#x) -> %#x %p", flags, unsigned(hr), g_dxgi_factory);
         if (FAILED(hr)) { *out = nullptr; return hr; }
     }

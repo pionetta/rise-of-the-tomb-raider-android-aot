@@ -82,10 +82,17 @@ replace("src/dxvk/dxvk_memory.cpp",
 # pass of the engine derives its texture coordinates from SV_Position, so the
 # whole post-processing chain collapsed to one texel. d3d11.floatControls
 # therefore defaults to off on that driver (a dxvk.conf entry still overrides).
+# Mali-G720 / ARM proprietary driver 49.1.0 (19 Dec 2026, code 1009): same
+# symptom family -- scene draws ~1006/frame with audio, present proven by the
+# magenta strip, BC decode proven, yet the backbuffer is pure black. The
+# final composite is a full-screen pass, so a broken gl_FragCoord there
+# samples one (black) texel for the whole frame. Default floatControls off
+# on ARM proprietary too.
 replace("src/d3d11/d3d11_options.cpp",
         "    this->floatControls         = config.getOption<bool>(\"d3d11.floatControls\", true);",
         "    this->floatControls         = config.getOption<bool>(\"d3d11.floatControls\",\n"
-        "      devInfo.khrDeviceDriverProperties.driverID != VK_DRIVER_ID_QUALCOMM_PROPRIETARY_KHR);")
+        "      devInfo.khrDeviceDriverProperties.driverID != VK_DRIVER_ID_QUALCOMM_PROPRIETARY_KHR\n"
+        "      && devInfo.khrDeviceDriverProperties.driverID != VK_DRIVER_ID_ARM_PROPRIETARY_KHR);")
 # ---- implicit flush at render-target changes under the bridge's control ----------
 replace("src/d3d11/d3d11_context_imm.cpp", '          ID3D11DepthStencilView*           pDepthStencilView) {\n    FlushImplicit(TRUE);\n    \n    D3D11DeviceContext::OMSetRenderTargets(', '          ID3D11DepthStencilView*           pDepthStencilView) {\n    if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE);\n    \n    D3D11DeviceContext::OMSetRenderTargets(')
 replace("src/d3d11/d3d11_context_imm.cpp", '    const UINT*                             pUAVInitialCounts) {\n    FlushImplicit(TRUE);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(', '    const UINT*                             pUAVInitialCounts) {\n    if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(')
@@ -245,6 +252,20 @@ replace(FT,
         "      RemapColorFormat(DXGI_FORMAT_BC7_UNORM,       VK_FORMAT_R8G8B8A8_UNORM, id);\n"
         "      RemapColorFormat(DXGI_FORMAT_BC7_UNORM_SRGB,  VK_FORMAT_R8G8B8A8_SRGB,  id);\n"
         "    }\n\n"
+        # Mali lacks shaderStorageImageExtendedFormats (log code 1009): compute/UAV
+        # writes to B10G11R11 (c122 HDR target) and A2B10G10R10 (c64) are outside
+        # the core storage-format set and can be dropped, leaving the composite
+        # black despite ~1006 draws. Substitute RGBA16F, a core storage format.
+        "    if (!adapter->features().core.features.shaderStorageImageExtendedFormats) {\n"
+        "      m_bcRemapped = true;\n"
+        "      Logger::warn(\"hp-mali: no shaderStorageImageExtendedFormats, R11G11B10/R10G10B10A2 substituted with RGBA16F\");\n"
+        "      const VkComponentMapping id = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,\n"
+        "                                      VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };\n"
+        "      RemapColorFormat(DXGI_FORMAT_R11G11B10_FLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_R10G10B10A2_TYPELESS, VK_FORMAT_R16G16B16A16_SFLOAT, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_R10G10B10A2_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_R10G10B10A2_UINT, VK_FORMAT_R16G16B16A16_SFLOAT, id);\n"
+        "    }\n\n"
         "    if (!adapter->features().ext4444Formats.formatA4R4G4B4) {")
 # Mutable-format family must list the substituted formats, not BC ones.
 replace(FT,
@@ -261,6 +282,8 @@ replace(FT,
         "        case DXGI_FORMAT_BC5_TYPELESS: case DXGI_FORMAT_BC5_UNORM: case DXGI_FORMAT_BC5_SNORM:\n"
         "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM });\n"
         "        case DXGI_FORMAT_BC6H_TYPELESS: case DXGI_FORMAT_BC6H_UF16: case DXGI_FORMAT_BC6H_SF16:\n"
+        "        case DXGI_FORMAT_R11G11B10_FLOAT:\n"
+        "        case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_UINT:\n"
         "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R16G16B16A16_SFLOAT });\n"
         "        default: break;\n"
         "      }\n"

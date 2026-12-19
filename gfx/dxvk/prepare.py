@@ -199,6 +199,99 @@ replace(D, "      enabled.core.features.vertexPipelineStoresAndAtomics        = 
         "    }\n"
         "    return enabled;")
 
+# ---- BC-less GPUs (Mali): substitute uncompressed formats for BC ---------------------------
+# Mali-G720 has no textureCompressionBC (ASTC/ETC2 only). With the feature level relaxed
+# above, device creation passes but the first BC texture (ROTTR: 128x128x1020 BC6H_UF16
+# reflection-probe cube array, 19 Dec 2026) throws "Cannot create texture" and the guest
+# crashes on the null resource. Remap every BC color format to an uncompressed equivalent
+# so creation/views/sampling work. The packed format stays BC, so guest-side sizing and
+# pitches are unchanged; uploads of BC block data into the substituted image are skipped
+# (zero-cleared) instead of being misread as uncompressed pixels -- textures render black
+# until a BC decode/transcode path exists, but boot is no longer blocked. Adreno and any
+# BC-capable GPU are untouched.
+FT = "src/dxgi/dxgi_format.cpp"
+replace("src/dxgi/dxgi_format.h",
+        "    std::array<DXGI_VK_FORMAT_MAPPING, 133> m_dxgiFormats;\n    std::array<DXGI_VK_FORMAT_FAMILY,  133> m_dxgiFamilies;\n",
+        "    std::array<DXGI_VK_FORMAT_MAPPING, 133> m_dxgiFormats;\n    std::array<DXGI_VK_FORMAT_FAMILY,  133> m_dxgiFamilies;\n    bool m_bcRemapped = false;\n")
+replace(FT,
+        "    if (!adapter->features().ext4444Formats.formatA4R4G4B4) {",
+        "    if (!adapter->features().core.features.textureCompressionBC) {\n"
+        "      m_bcRemapped = true;\n"
+        "      Logger::warn(\"hp-mali: no textureCompressionBC, BC formats substituted with uncompressed equivalents (uploads zero-cleared)\");\n"
+        "      const VkComponentMapping id = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,\n"
+        "                                      VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC1_TYPELESS,    VK_FORMAT_R8G8B8A8_UNORM, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC1_UNORM,       VK_FORMAT_R8G8B8A8_UNORM, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC1_UNORM_SRGB,  VK_FORMAT_R8G8B8A8_SRGB,  id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC2_TYPELESS,    VK_FORMAT_R8G8B8A8_UNORM, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC2_UNORM,       VK_FORMAT_R8G8B8A8_UNORM, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC2_UNORM_SRGB,  VK_FORMAT_R8G8B8A8_SRGB,  id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC3_TYPELESS,    VK_FORMAT_R8G8B8A8_UNORM, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC3_UNORM,       VK_FORMAT_R8G8B8A8_UNORM, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC3_UNORM_SRGB,  VK_FORMAT_R8G8B8A8_SRGB,  id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC4_TYPELESS,    VK_FORMAT_R8_UNORM,       id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC4_UNORM,       VK_FORMAT_R8_UNORM,       id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC4_SNORM,       VK_FORMAT_R8_SNORM,       id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC5_TYPELESS,    VK_FORMAT_R8G8_UNORM,     id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC5_UNORM,       VK_FORMAT_R8G8_UNORM,     id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC5_SNORM,       VK_FORMAT_R8G8_SNORM,     id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC6H_TYPELESS,   VK_FORMAT_R16G16B16A16_SFLOAT, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC6H_UF16,       VK_FORMAT_R16G16B16A16_SFLOAT, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC6H_SF16,       VK_FORMAT_R16G16B16A16_SFLOAT, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC7_TYPELESS,    VK_FORMAT_R8G8B8A8_UNORM, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC7_UNORM,       VK_FORMAT_R8G8B8A8_UNORM, id);\n"
+        "      RemapColorFormat(DXGI_FORMAT_BC7_UNORM_SRGB,  VK_FORMAT_R8G8B8A8_SRGB,  id);\n"
+        "    }\n\n"
+        "    if (!adapter->features().ext4444Formats.formatA4R4G4B4) {")
+# Mutable-format family must list the substituted formats, not BC ones.
+replace(FT,
+        "    const size_t formatId = size_t(Format);\n\n    return formatId < m_dxgiFamilies.size()\n      ? m_dxgiFamilies[formatId]\n      : m_dxgiFamilies[0];",
+        "    if (m_bcRemapped) {\n"
+        "      switch (Format) {\n"
+        "        case DXGI_FORMAT_BC1_TYPELESS: case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC1_UNORM_SRGB:\n"
+        "        case DXGI_FORMAT_BC2_TYPELESS: case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC2_UNORM_SRGB:\n"
+        "        case DXGI_FORMAT_BC3_TYPELESS: case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC3_UNORM_SRGB:\n"
+        "        case DXGI_FORMAT_BC7_TYPELESS: case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB:\n"
+        "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB });\n"
+        "        case DXGI_FORMAT_BC4_TYPELESS: case DXGI_FORMAT_BC4_UNORM: case DXGI_FORMAT_BC4_SNORM:\n"
+        "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM });\n"
+        "        case DXGI_FORMAT_BC5_TYPELESS: case DXGI_FORMAT_BC5_UNORM: case DXGI_FORMAT_BC5_SNORM:\n"
+        "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM });\n"
+        "        case DXGI_FORMAT_BC6H_TYPELESS: case DXGI_FORMAT_BC6H_UF16: case DXGI_FORMAT_BC6H_SF16:\n"
+        "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R16G16B16A16_SFLOAT });\n"
+        "        default: break;\n"
+        "      }\n"
+        "    }\n\n"
+        "    const size_t formatId = size_t(Format);\n\n    return formatId < m_dxgiFamilies.size()\n      ? m_dxgiFamilies[formatId]\n      : m_dxgiFamilies[0];")
+# Initial-data uploads: skip BC block data into a substituted image (clear path instead).
+replace("src/d3d11/d3d11_initializer.cpp",
+        "    if (pInitialData != nullptr && pInitialData->pSysMem != nullptr) {",
+        "    if (pInitialData != nullptr && pInitialData->pSysMem != nullptr\n"
+        "     && !(formatInfo->flags.test(DxvkFormatFlag::BlockCompressed) && image->info().format != packedFormat)) {")
+# UpdateSubresource / Map-unmap uploads into a substituted image: skip the copy.
+replace("src/d3d11/d3d11_context.cpp",
+        "    bool dstIsImage = pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;\n\n    if (dstIsImage) {\n      EmitCs([\n        cDstImage         = pDstTexture->GetImage(),",
+        "    bool dstIsImage = pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;\n\n"
+        "    // hp-mali: BC block data must not be copied into a substituted uncompressed image\n"
+        "    if (dstIsImage && imageFormatInfo(pDstTexture->GetPackedFormat())->flags.test(DxvkFormatFlag::BlockCompressed)\n"
+        "     && pDstTexture->GetImage()->info().format != pDstTexture->GetPackedFormat())\n"
+        "      return;\n\n"
+        "    if (dstIsImage) {\n      EmitCs([\n        cDstImage         = pDstTexture->GetImage(),")
+# Staging<->image copies of BC data into/out of a substituted image: skip.
+# Image<->image copies between substituted images are format-identical and stay.
+replace("src/d3d11/d3d11_context.cpp",
+        "    // Image formats must be size-compatible\n    auto dstFormatInfo = imageFormatInfo(pDstTexture->GetPackedFormat());\n    auto srcFormatInfo = imageFormatInfo(pSrcTexture->GetPackedFormat());\n",
+        "    // Image formats must be size-compatible\n    auto dstFormatInfo = imageFormatInfo(pDstTexture->GetPackedFormat());\n    auto srcFormatInfo = imageFormatInfo(pSrcTexture->GetPackedFormat());\n\n"
+        "    // hp-mali: staging copies carry BC blocks; a substituted image cannot take them\n"
+        "    if (dstFormatInfo->flags.test(DxvkFormatFlag::BlockCompressed)\n"
+        "     && ((pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING\n"
+        "       && pDstTexture->GetImage()->info().format != pDstTexture->GetPackedFormat()\n"
+        "       && pSrcTexture->GetMapMode() == D3D11_COMMON_TEXTURE_MAP_MODE_STAGING)\n"
+        "      || (pSrcTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING\n"
+        "       && pSrcTexture->GetImage()->info().format != pSrcTexture->GetPackedFormat()\n"
+        "       && pDstTexture->GetMapMode() == D3D11_COMMON_TEXTURE_MAP_MODE_STAGING)))\n"
+        "      return;\n")
+
 # ---- House Party: Win32 waitable objects through the recompiled runtime ---------------------
 # DXVK native has no Win32 events, so the frame latency waitable object (Unity's flip-model
 # swap chain asks for one) threw, and ID3D11DeviceContext3::Flush1 never signalled its event.

@@ -29,6 +29,9 @@ if not (nfs / "vulkan_android.h").is_file():
     nfs = here / ".." / ".." / "third_party" / "dxvk_android_include"
 for h in ("vulkan_android.h", "vulkan_xlib.h"):
     shutil.copy2(nfs / h, args.output / "include/vulkan" / h)
+# hp-mali: CPU BC decode headers (BC-less GPUs, see below)
+for h in ("hp_bc_decode.h", "hp_bc67_decode.h"):
+    shutil.copy2(here / h, args.output / "src/d3d11" / h)
 
 
 def replace(path, old, new, count=1):
@@ -205,10 +208,10 @@ replace(D, "      enabled.core.features.vertexPipelineStoresAndAtomics        = 
 # reflection-probe cube array, 19 Dec 2026) throws "Cannot create texture" and the guest
 # crashes on the null resource. Remap every BC color format to an uncompressed equivalent
 # so creation/views/sampling work. The packed format stays BC, so guest-side sizing and
-# pitches are unchanged; uploads of BC block data into the substituted image are skipped
-# (zero-cleared) instead of being misread as uncompressed pixels -- textures render black
-# until a BC decode/transcode path exists, but boot is no longer blocked. Adreno and any
-# BC-capable GPU are untouched.
+# pitches are unchanged; uploads of BC block data into the substituted image are decoded
+# on the CPU (hp_bc_decode.h) at initial-data, UpdateSubresource/Map-unmap and
+# staging->image copy time. Skipping them booted but rendered a black screen (19 Dec 2026).
+# Adreno and any BC-capable GPU are untouched.
 FT = "src/dxgi/dxgi_format.cpp"
 replace("src/dxgi/dxgi_format.h",
         "    std::array<DXGI_VK_FORMAT_MAPPING, 133> m_dxgiFormats;\n    std::array<DXGI_VK_FORMAT_FAMILY,  133> m_dxgiFamilies;\n",
@@ -217,7 +220,7 @@ replace(FT,
         "    if (!adapter->features().ext4444Formats.formatA4R4G4B4) {",
         "    if (!adapter->features().core.features.textureCompressionBC) {\n"
         "      m_bcRemapped = true;\n"
-        "      Logger::warn(\"hp-mali: no textureCompressionBC, BC formats substituted with uncompressed equivalents (uploads zero-cleared)\");\n"
+        "      Logger::warn(\"hp-mali: no textureCompressionBC, BC formats substituted with uncompressed equivalents (uploads CPU-decoded)\");\n"
         "      const VkComponentMapping id = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,\n"
         "                                      VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };\n"
         "      RemapColorFormat(DXGI_FORMAT_BC1_TYPELESS,    VK_FORMAT_R8G8B8A8_UNORM, id);\n"
@@ -263,36 +266,128 @@ replace(FT,
         "      }\n"
         "    }\n\n"
         "    const size_t formatId = size_t(Format);\n\n    return formatId < m_dxgiFamilies.size()\n      ? m_dxgiFamilies[formatId]\n      : m_dxgiFamilies[0];")
-# Initial-data uploads: skip BC block data into a substituted image (clear path instead).
+# Initial-data uploads: decode BC blocks into the substituted image.
 replace("src/d3d11/d3d11_initializer.cpp",
-        "    if (pInitialData != nullptr && pInitialData->pSysMem != nullptr) {\n"
-        "      // pInitialData is an array that stores an entry for",
-        "    if (pInitialData != nullptr && pInitialData->pSysMem != nullptr\n"
-        "     && !(formatInfo->flags.test(DxvkFormatFlag::BlockCompressed) && image->info().format != packedFormat)) {\n"
-        "      // pInitialData is an array that stores an entry for")
-# UpdateSubresource / Map-unmap uploads into a substituted image: skip the copy.
+        '#include "d3d11_initializer.h"\n',
+        '#include "d3d11_initializer.h"\n#include "hp_bc_decode.h"\n')
+replace("src/d3d11/d3d11_initializer.cpp",
+        "            if (formatInfo->aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {\n"
+        "              m_context->uploadImage(\n"
+        "                image, subresourceLayers,\n"
+        "                pInitialData[id].pSysMem,\n"
+        "                pInitialData[id].SysMemPitch,\n"
+        "                pInitialData[id].SysMemSlicePitch);\n",
+        "            if (hpbc::isBcFormat(packedFormat) && image->info().format != packedFormat) {\n"
+        "              auto hpDecoded = hpbc::decode(packedFormat, pInitialData[id].pSysMem,\n"
+        "                pInitialData[id].SysMemPitch, pInitialData[id].SysMemSlicePitch, mipLevelExtent);\n"
+        "              uint32_t hpRow = mipLevelExtent.width * hpbc::outBytesPerPixel(packedFormat);\n"
+        "              m_context->uploadImage(image, subresourceLayers, hpDecoded.data(),\n"
+        "                hpRow, hpRow * mipLevelExtent.height);\n"
+        "            } else if (formatInfo->aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {\n"
+        "              m_context->uploadImage(\n"
+        "                image, subresourceLayers,\n"
+        "                pInitialData[id].pSysMem,\n"
+        "                pInitialData[id].SysMemPitch,\n"
+        "                pInitialData[id].SysMemSlicePitch);\n")
+# No initial data: clear the substituted (uncompressed) image as color, not compressed.
+replace("src/d3d11/d3d11_initializer.cpp",
+        "        if (formatInfo->flags.any(DxvkFormatFlag::BlockCompressed, DxvkFormatFlag::MultiPlane)) {",
+        "        if (formatInfo->flags.any(DxvkFormatFlag::BlockCompressed, DxvkFormatFlag::MultiPlane)\n"
+        "         && image->info().format == packedFormat) {")
+# Host-visible (direct-mapped) BC textures: decode into the substituted image memory.
+replace("src/d3d11/d3d11_initializer.cpp",
+        "    const D3D11_SUBRESOURCE_DATA*     pInitialData) {\n    Rc<DxvkImage> image = pTexture->GetImage();\n\n    for (uint32_t layer = 0; layer < image->info().numLayers; layer++) {",
+        "    const D3D11_SUBRESOURCE_DATA*     pInitialData) {\n    Rc<DxvkImage> image = pTexture->GetImage();\n\n"
+        "    if (hpbc::isBcFormat(pTexture->GetPackedFormat())\n"
+        "     && image->info().format != pTexture->GetPackedFormat()) {\n"
+        "      for (uint32_t layer = 0; layer < image->info().numLayers; layer++) {\n"
+        "        for (uint32_t level = 0; level < image->info().mipLevels; level++) {\n"
+        "          VkImageSubresource subresource = { image->formatInfo()->aspectMask, level, layer };\n"
+        "          VkSubresourceLayout layout = image->querySubresourceLayout(subresource);\n"
+        "          VkExtent3D extent = image->mipLevelExtent(level);\n"
+        "          auto initialData = pInitialData\n"
+        "            ? &pInitialData[D3D11CalcSubresource(level, layer, image->info().mipLevels)] : nullptr;\n"
+        "          std::vector<uint8_t> hpDecoded;\n"
+        "          if (initialData && initialData->pSysMem)\n"
+        "            hpDecoded = hpbc::decode(pTexture->GetPackedFormat(), initialData->pSysMem,\n"
+        "              initialData->SysMemPitch, initialData->SysMemSlicePitch, extent);\n"
+        "          uint32_t hpRow = extent.width * hpbc::outBytesPerPixel(pTexture->GetPackedFormat());\n"
+        "          for (uint32_t z = 0; z < extent.depth; z++)\n"
+        "            for (uint32_t y = 0; y < extent.height; y++) {\n"
+        "              auto dst = image->mapPtr(layout.offset + y * layout.rowPitch + z * layout.depthPitch);\n"
+        "              if (!hpDecoded.empty())\n"
+        "                std::memcpy(dst, hpDecoded.data() + (size_t(z) * extent.height + y) * hpRow, hpRow);\n"
+        "              else\n"
+        "                std::memset(dst, 0, hpRow);\n"
+        "            }\n"
+        "        }\n"
+        "      }\n"
+        "      std::lock_guard<dxvk::mutex> lock(m_mutex);\n"
+        "      m_context->initImage(image, image->getAvailableSubresources(), VK_IMAGE_LAYOUT_PREINITIALIZED);\n"
+        "      m_transferCommands += 1;\n"
+        "      FlushImplicit();\n"
+        "      return;\n"
+        "    }\n\n"
+        "    for (uint32_t layer = 0; layer < image->info().numLayers; layer++) {")
+# UpdateSubresource / Map-unmap uploads: decode the staging slice on the CS thread
+# (deferred-context map data is only written after UpdateImage is queued).
+replace("src/d3d11/d3d11_context.cpp",
+        '#include "d3d11_texture.h"\n',
+        '#include "d3d11_texture.h"\n#include "hp_bc_decode.h"\n')
 replace("src/d3d11/d3d11_context.cpp",
         "    bool dstIsImage = pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;\n\n    if (dstIsImage) {\n      EmitCs([\n        cDstImage         = pDstTexture->GetImage(),",
         "    bool dstIsImage = pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;\n\n"
-        "    // hp-mali: BC block data must not be copied into a substituted uncompressed image\n"
-        "    if (dstIsImage && imageFormatInfo(pDstTexture->GetPackedFormat())->flags.test(DxvkFormatFlag::BlockCompressed)\n"
-        "     && pDstTexture->GetImage()->info().format != pDstTexture->GetPackedFormat())\n"
-        "      return;\n\n"
+        "    // hp-mali: decode BC blocks from the staging slice into the substituted image\n"
+        "    if (dstIsImage && hpbc::isBcFormat(pDstTexture->GetPackedFormat())\n"
+        "     && pDstTexture->GetImage()->info().format != pDstTexture->GetPackedFormat()) {\n"
+        "      EmitCs([\n"
+        "        cDstImage     = pDstTexture->GetImage(),\n"
+        "        cDstLayers    = vk::makeSubresourceLayers(*pDstSubresource),\n"
+        "        cDstOffset    = DstOffset,\n"
+        "        cDstExtent    = DstExtent,\n"
+        "        cStagingSlice = std::move(StagingBuffer),\n"
+        "        cPackedFormat = pDstTexture->GetPackedFormat()\n"
+        "      ] (DxvkContext* ctx) {\n"
+        "        auto hpDecoded = hpbc::decode(cPackedFormat, cStagingSlice.mapPtr(0), 0, 0, cDstExtent);\n"
+        "        uint32_t hpRow = cDstExtent.width * hpbc::outBytesPerPixel(cPackedFormat);\n"
+        "        ctx->updateImage(cDstImage, cDstLayers, cDstOffset, cDstExtent,\n"
+        "          hpDecoded.data(), hpRow, hpRow * cDstExtent.height);\n"
+        "      });\n"
+        "      return;\n"
+        "    }\n\n"
         "    if (dstIsImage) {\n      EmitCs([\n        cDstImage         = pDstTexture->GetImage(),")
-# Staging<->image copies of BC data into/out of a substituted image: skip.
+# Staging->image copies: decode in the copy branch below. Image->staging readback of a
+# substituted image would need BC encode; keep skipping it (not needed to render).
 # Image<->image copies between substituted images are format-identical and stay.
 replace("src/d3d11/d3d11_context.cpp",
         "    // Image formats must be size-compatible\n    auto dstFormatInfo = imageFormatInfo(pDstTexture->GetPackedFormat());\n    auto srcFormatInfo = imageFormatInfo(pSrcTexture->GetPackedFormat());\n",
         "    // Image formats must be size-compatible\n    auto dstFormatInfo = imageFormatInfo(pDstTexture->GetPackedFormat());\n    auto srcFormatInfo = imageFormatInfo(pSrcTexture->GetPackedFormat());\n\n"
-        "    // hp-mali: staging copies carry BC blocks; a substituted image cannot take them\n"
+        "    // hp-mali: substituted image -> staging readback would need BC encode; skip\n"
         "    if (dstFormatInfo->flags.test(DxvkFormatFlag::BlockCompressed)\n"
-        "     && ((pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING\n"
-        "       && pDstTexture->GetImage()->info().format != pDstTexture->GetPackedFormat()\n"
-        "       && pSrcTexture->GetMapMode() == D3D11_COMMON_TEXTURE_MAP_MODE_STAGING)\n"
-        "      || (pSrcTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING\n"
-        "       && pSrcTexture->GetImage()->info().format != pSrcTexture->GetPackedFormat()\n"
-        "       && pDstTexture->GetMapMode() == D3D11_COMMON_TEXTURE_MAP_MODE_STAGING)))\n"
+        "     && pSrcTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING\n"
+        "     && pSrcTexture->GetImage()->info().format != pSrcTexture->GetPackedFormat()\n"
+        "     && pDstTexture->GetMapMode() == D3D11_COMMON_TEXTURE_MAP_MODE_STAGING)\n"
         "      return;\n")
+replace("src/d3d11/d3d11_context.cpp",
+        "              cSrcExtent  = srcMipExtent,\n              cSrcFormat  = pSrcTexture->GetPackedFormat()\n"
+        "            ] (DxvkContext* ctx) {\n"
+        "              if (cDstLayers.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {\n"
+        "                ctx->copyBufferToImage(cDstImage, cDstLayers, cDstOffset, cDstExtent,\n"
+        "                  cSrcBuffer, cSrcOffset, cSrcLayout.RowPitch, cSrcLayout.DepthPitch);\n",
+        "              cSrcExtent  = srcMipExtent,\n              cSrcFormat  = pSrcTexture->GetPackedFormat(),\n"
+        "              cCopyExtent = SrcExtent\n"
+        "            ] (DxvkContext* ctx) {\n"
+        "              if (hpbc::isBcFormat(cSrcFormat) && cDstImage->info().format != cSrcFormat) {\n"
+        "                // hp-mali: decode BC blocks from the staging buffer\n"
+        "                auto hpDecoded = hpbc::decode(cSrcFormat,\n"
+        "                  reinterpret_cast<const char*>(cSrcBuffer->mapPtr(0)) + cSrcOffset,\n"
+        "                  cSrcLayout.RowPitch, cSrcLayout.DepthPitch, cCopyExtent);\n"
+        "                uint32_t hpRow = cCopyExtent.width * hpbc::outBytesPerPixel(cSrcFormat);\n"
+        "                ctx->updateImage(cDstImage, cDstLayers, cDstOffset, cCopyExtent,\n"
+        "                  hpDecoded.data(), hpRow, hpRow * cCopyExtent.height);\n"
+        "              } else if (cDstLayers.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {\n"
+        "                ctx->copyBufferToImage(cDstImage, cDstLayers, cDstOffset, cDstExtent,\n"
+        "                  cSrcBuffer, cSrcOffset, cSrcLayout.RowPitch, cSrcLayout.DepthPitch);\n")
 
 # ---- House Party: Win32 waitable objects through the recompiled runtime ---------------------
 # DXVK native has no Win32 events, so the frame latency waitable object (Unity's flip-model

@@ -2273,10 +2273,30 @@ replace("src/dxvk/dxvk_adapter.cpp",
         "    m_vki->vkGetPhysicalDeviceProperties2(m_handle, &m_deviceInfo.core);\n"
         "    const bool hpMali = m_deviceInfo.core.properties.vendorID == 0x13B5\n"
         "      && !env::getEnvVar(\"HP_DXVK_MALI_FULL_CHAIN\").size();\n"
-        "    if (hpMali)\n"
+        "    if (hpMali) {\n"
         "      Logger::warn(str::format(\"hp-mali: minimal property/feature chains for '\",\n"
         "        m_deviceInfo.core.properties.deviceName, \"' vendor=\",\n"
-        "        std::hex, m_deviceInfo.core.properties.vendorID));\n")
+        "        std::hex, m_deviceInfo.core.properties.vendorID));\n"
+        # Mali safe mode (19 Dec 2026, code 1008): present proven by the\n"
+        # magenta strip, BC decode proven, short-chain features read back\n"
+        # (depthClip/extDynState on, robustness2/divisor absent), yet the\n"
+        # backbuffer is pure black at 30 FPS with ~33 draws/frame. The\n"
+        # remaining untested layer is the Adreno-tuned gfx-perf-v2 stack\n"
+        # that defaults on for Android: render-pass dependency narrowing\n"
+        # (RP_OPT=2), TBDR load/store + deferred-clear elision\n"
+        # (TBDR_OPT=1), extended dynamic state vertex strides, disabled\n"
+        # robustBufferAccess (no nullDescriptor fallback on Mali), and the\n"
+        # async pipeline compiler. Turn all of them off on ARM vendor\n"
+        # devices (respecting explicit env overrides) so Mali takes the\n"
+        # stock DXVK paths; Adreno keeps every optimization.\n"
+        "      setenv(\"HP_DXVK_RP_OPT\", \"0\", 0);\n"
+        "      setenv(\"HP_DXVK_TBDR_OPT\", \"0\", 0);\n"
+        "      setenv(\"HP_DXVK_RP_SAFE_FLUSH\", \"0\", 0);\n"
+        "      setenv(\"HP_DXVK_EDS\", \"0\", 0);\n"
+        "      setenv(\"HP_DXVK_NO_ROBUST\", \"0\", 0);\n"
+        "      setenv(\"DXVK_ASYNC\", \"0\", 0);\n"
+        "      Logger::warn(\"hp-mali: safe mode rp-opt=0 tbdr-opt=0 eds=0 robust=on async=off\");\n"
+        "    }\n")
 for ext in ["VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME",
             "VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME",
             "VK_EXT_ROBUSTNESS_2_EXTENSION_NAME",

@@ -164,6 +164,18 @@ for feat in ("independentBlend", "multiViewport", "shaderImageGatherExtended", "
     if not m:
         raise SystemExit("Patch mismatch: %s: %s" % (D, feat))
     replace(D, m.group(1) + "= VK_TRUE;", m.group(1) + "= supported.core.features.%s;" % feat)
+# Mali-G720 log code 1010 (20 Dec 2026): shaderStorageImageExtendedFormats is
+# SUPPORTED by the adapter (the CI #10 substitution keyed on !supported never
+# fired, its warn line is absent from the log) but DXVK 1.9 never enables it,
+# so the device runs with it off while compute/UAV writes target the
+# B10G11R11 HDR buffer (gpuprof c122) -- outside the core storage-format set.
+# Enable it whenever the GPU supports it.
+m = re.search(r"\n( +enabled\.core\.features\.shaderStorageImageWriteWithoutFormat += supported\.core\.features\.shaderStorageImageWriteWithoutFormat;)",
+              (args.output / D).read_text())
+if not m:
+    raise SystemExit("Patch mismatch: %s: shaderStorageImageWriteWithoutFormat anchor" % D)
+replace(D, m.group(1),
+        m.group(1) + "\n    enabled.core.features.shaderStorageImageExtendedFormats = supported.core.features.shaderStorageImageExtendedFormats;")
 replace(D, "    enabled.shaderDrawParameters.shaderDrawParameters             = VK_TRUE;",
         "    enabled.shaderDrawParameters.shaderDrawParameters             = supported.shaderDrawParameters.shaderDrawParameters;")
 replace(D, "      enabled.extTransformFeedback.transformFeedback              = VK_TRUE;\n      enabled.extTransformFeedback.geometryStreams                = VK_TRUE;",
@@ -252,13 +264,19 @@ replace(FT,
         "      RemapColorFormat(DXGI_FORMAT_BC7_UNORM,       VK_FORMAT_R8G8B8A8_UNORM, id);\n"
         "      RemapColorFormat(DXGI_FORMAT_BC7_UNORM_SRGB,  VK_FORMAT_R8G8B8A8_SRGB,  id);\n"
         "    }\n\n"
-        # Mali lacks shaderStorageImageExtendedFormats (log code 1009): compute/UAV
-        # writes to B10G11R11 (c122 HDR target) and A2B10G10R10 (c64) are outside
-        # the core storage-format set and can be dropped, leaving the composite
-        # black despite ~1006 draws. Substitute RGBA16F, a core storage format.
-        "    if (!adapter->features().core.features.shaderStorageImageExtendedFormats) {\n"
+        # Compute/UAV writes to B10G11R11 (c122 HDR target) and A2B10G10R10 are
+        # outside the core storage-format set and can be dropped, leaving the
+        # composite black despite ~1006 draws. CI #10 keyed this on
+        # !supported, but Mali-G720 reports the feature supported while DXVK
+        # never enabled it (log code 1010: substitution warn absent, device
+        # feature printed 0) -- so it never fired. Now: enable the feature
+        # (above) AND substitute RGBA16F, a core storage format, on every
+        # BC-less GPU regardless, so the HDR chain cannot depend on it.
+        "    if (!adapter->features().core.features.textureCompressionBC\n"
+        "     || !adapter->features().core.features.shaderStorageImageExtendedFormats) {\n"
         "      m_bcRemapped = true;\n"
-        "      Logger::warn(\"hp-mali: no shaderStorageImageExtendedFormats, R11G11B10/R10G10B10A2 substituted with RGBA16F\");\n"
+        "      Logger::warn(str::format(\"hp-mali: R11G11B10/R10G10B10A2 substituted with RGBA16F (extFormats supported=\",\n"
+        "        adapter->features().core.features.shaderStorageImageExtendedFormats, \")\"));\n"
         "      const VkComponentMapping id = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,\n"
         "                                      VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };\n"
         "      RemapColorFormat(DXGI_FORMAT_R11G11B10_FLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, id);\n"

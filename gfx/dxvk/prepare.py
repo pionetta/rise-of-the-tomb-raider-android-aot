@@ -265,9 +265,11 @@ replace(FT,
         "    const size_t formatId = size_t(Format);\n\n    return formatId < m_dxgiFamilies.size()\n      ? m_dxgiFamilies[formatId]\n      : m_dxgiFamilies[0];")
 # Initial-data uploads: skip BC block data into a substituted image (clear path instead).
 replace("src/d3d11/d3d11_initializer.cpp",
-        "    if (pInitialData != nullptr && pInitialData->pSysMem != nullptr) {",
+        "    if (pInitialData != nullptr && pInitialData->pSysMem != nullptr) {\n"
+        "      // pInitialData is an array that stores an entry for",
         "    if (pInitialData != nullptr && pInitialData->pSysMem != nullptr\n"
-        "     && !(formatInfo->flags.test(DxvkFormatFlag::BlockCompressed) && image->info().format != packedFormat)) {")
+        "     && !(formatInfo->flags.test(DxvkFormatFlag::BlockCompressed) && image->info().format != packedFormat)) {\n"
+        "      // pInitialData is an array that stores an entry for")
 # UpdateSubresource / Map-unmap uploads into a substituted image: skip the copy.
 replace("src/d3d11/d3d11_context.cpp",
         "    bool dstIsImage = pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;\n\n    if (dstIsImage) {\n      EmitCs([\n        cDstImage         = pDstTexture->GetImage(),",

@@ -2231,26 +2231,27 @@ replace("src/d3d11/d3d11_swapchain.cpp",
         "      m_blitter->presentImage(m_context.ptr(),\n"
         "        m_imageViews.at(imageIndex), VkRect2D(),\n"
         "        m_swapImageView, VkRect2D());\n",
-        "      if (i == 0) {\n"
-        "        HpCutSample();\n"
-        "        // hp-diag: magenta strip on Mali only. If the strip is\n"
-        "        // visible, present works and rendering itself is black;\n"
-        "        // if not, the present/blit path loses the frame.\n"
-        "        if (m_device->adapter()->deviceProperties().vendorID == 0x13B5\n"
-        "         && m_swapImage != nullptr && m_swapImageView != nullptr) {\n"
-        "          VkClearValue hpMagenta = {};\n"
-        "          hpMagenta.color.float32[0] = 1.0f;\n"
-        "          hpMagenta.color.float32[2] = 1.0f;\n"
-        "          hpMagenta.color.float32[3] = 1.0f;\n"
-        "          m_context->clearImageView(m_swapImageView,\n"
-        "            VkOffset3D { 0, 0, 0 },\n"
-        "            VkExtent3D { m_swapImage->info().extent.width, 12, 1 },\n"
-        "            VK_IMAGE_ASPECT_COLOR_BIT, hpMagenta);\n"
-        "        }\n"
-        "      }\n\n"
+        "      if (i == 0)\n"
+        "        HpCutSample();\n\n"
         "      m_blitter->presentImage(m_context.ptr(),\n"
         "        m_imageViews.at(imageIndex), VkRect2D(),\n"
-        "        m_swapImageView, HpCutSrcRect());\n")
+        "        m_swapImageView, HpCutSrcRect());\n\n"
+        "      // hp-diag: magenta strip on Mali only, cleared into the\n"
+        "      // presenter image AFTER the present blit so nothing can\n"
+        "      // overwrite it. If the strip is visible, present works\n"
+        "      // and rendering itself is black; if not, the present\n"
+        "      // path loses the frame.\n"
+        "      if (i == 0\n"
+        "       && m_device->adapter()->deviceProperties().vendorID == 0x13B5) {\n"
+        "        VkClearValue hpMagenta = {};\n"
+        "        hpMagenta.color.float32[0] = 1.0f;\n"
+        "        hpMagenta.color.float32[2] = 1.0f;\n"
+        "        hpMagenta.color.float32[3] = 1.0f;\n"
+        "        m_context->clearImageView(m_imageViews.at(imageIndex),\n"
+        "          VkOffset3D { 0, 0, 0 },\n"
+        "          VkExtent3D { info.imageExtent.width, 12, 1 },\n"
+        "          VK_IMAGE_ASPECT_COLOR_BIT, hpMagenta);\n"
+        "      }\n")
 
 
 
@@ -2312,6 +2313,111 @@ for ext in ["VK_EXT_4444_FORMATS_EXTENSION_NAME",
 replace("src/dxvk/dxvk_adapter.cpp",
         "    if (m_deviceExtensions.supports(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME) >= 3) {",
         "    if (!hpMali && m_deviceExtensions.supports(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME) >= 3) {")
+
+# Mali short-chain extension queries (19 Dec 2026, black-screen follow-up):
+# the minimal-chain guard above left every optional extension struct zeroed
+# while the extensions themselves stayed enabled, so DXVK read real Mali
+# capabilities (depth-clip, extended dynamic state, robustness2/null
+# descriptor, transform feedback, custom border color, vertex attribute
+# divisor, ...) as unsupported and took incomplete rendering paths; the
+# backbuffer stayed pure black at a stable 30 FPS with BC decode proven
+# working. Query each extension struct on its own two-node chain
+# (core -> one extension struct) instead of the long chain that crashed:
+# real values, no long chain. A log line precedes each query so a driver
+# fault names the exact extension in the exported log.
+_hp_mali_props = [
+    ("VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME", "extConservativeRasterization",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONSERVATIVE_RASTERIZATION_PROPERTIES_EXT"),
+    ("VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME", "extCustomBorderColor",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT"),
+    ("VK_EXT_ROBUSTNESS_2_EXTENSION_NAME", "extRobustness2",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT"),
+    ("VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME", "extTransformFeedback",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT"),
+    ("VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME", "extVertexAttributeDivisor",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT"),
+    ("VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME", "khrDepthStencilResolve",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES_KHR"),
+    ("VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME", "khrDeviceDriverProperties",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES_KHR"),
+    ("VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME", "khrShaderFloatControls",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_KHR"),
+]
+_hp_cpp = "    if (hpMali) {\n"
+for _ext, _field, _stype in _hp_mali_props:
+    _hp_cpp += (
+        f"      if (m_deviceExtensions.supports({_ext})) {{\n"
+        f"        Logger::warn(\"hp-mali: short-chain property query {_field}\");\n"
+        f"        m_deviceInfo.{_field} = {{ }};\n"
+        f"        m_deviceInfo.{_field}.sType = {_stype};\n"
+        f"        m_deviceInfo.{_field}.pNext = nullptr;\n"
+        "        VkPhysicalDeviceProperties2 hpTmp = { };\n"
+        "        hpTmp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;\n"
+        f"        hpTmp.pNext = &m_deviceInfo.{_field};\n"
+        "        m_vki->vkGetPhysicalDeviceProperties2(m_handle, &hpTmp);\n"
+        "      }\n")
+_hp_cpp += (
+    "      Logger::warn(str::format(\"hp-mali: short-chain properties done, driverID=\",\n"
+    "        uint32_t(m_deviceInfo.khrDeviceDriverProperties.driverID)));\n"
+    "    }\n\n")
+replace("src/dxvk/dxvk_adapter.cpp",
+        "    // Nvidia reports the driver version in a slightly different format\n",
+        _hp_cpp + "    // Nvidia reports the driver version in a slightly different format\n")
+
+_hp_mali_feats = [
+    ("VK_EXT_4444_FORMATS_EXTENSION_NAME", "ext4444Formats",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT", None),
+    ("VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME", "extCustomBorderColor",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT", None),
+    ("VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME", "extDepthClipEnable",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT", None),
+    ("VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME", "extExtendedDynamicState",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT", None),
+    ("VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME", "extHostQueryReset",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT", None),
+    ("VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME", "extMemoryPriority",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT", None),
+    ("VK_EXT_ROBUSTNESS_2_EXTENSION_NAME", "extRobustness2",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT", None),
+    ("VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME", "extShaderDemoteToHelperInvocation",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT", None),
+    ("VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME", "extTransformFeedback",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT", None),
+    ("VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME", "extVertexAttributeDivisor",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT", ">= 3"),
+    ("VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME", "khrBufferDeviceAddress",
+     "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR", None),
+]
+_hp_cpp = "    if (hpMali) {\n"
+for _ext, _field, _stype, _minver in _hp_mali_feats:
+    _cond = f"m_deviceExtensions.supports({_ext}) {_minver}" if _minver \
+        else f"m_deviceExtensions.supports({_ext})"
+    _hp_cpp += (
+        f"      if ({_cond}) {{\n"
+        f"        Logger::warn(\"hp-mali: short-chain feature query {_field}\");\n"
+        f"        m_deviceFeatures.{_field} = {{ }};\n"
+        f"        m_deviceFeatures.{_field}.sType = {_stype};\n"
+        f"        m_deviceFeatures.{_field}.pNext = nullptr;\n"
+        "        VkPhysicalDeviceFeatures2 hpTmp = { };\n"
+        "        hpTmp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;\n"
+        f"        hpTmp.pNext = &m_deviceFeatures.{_field};\n"
+        "        m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &hpTmp);\n"
+        "      }\n")
+_hp_cpp += (
+    "      Logger::warn(str::format(\"hp-mali: short-chain features done\",\n"
+    "        \" depthClip=\", m_deviceFeatures.extDepthClipEnable.depthClipEnable ? 1 : 0,\n"
+    "        \" extDynState=\", m_deviceFeatures.extExtendedDynamicState.extendedDynamicState ? 1 : 0,\n"
+    "        \" nullDesc=\", m_deviceFeatures.extRobustness2.nullDescriptor ? 1 : 0,\n"
+    "        \" robustBuf2=\", m_deviceFeatures.extRobustness2.robustBufferAccess2 ? 1 : 0,\n"
+    "        \" xfb=\", m_deviceFeatures.extTransformFeedback.transformFeedback ? 1 : 0,\n"
+    "        \" borderColor=\", m_deviceFeatures.extCustomBorderColor.customBorderColors ? 1 : 0,\n"
+    "        \" divisor=\", m_deviceFeatures.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor ? 1 : 0,\n"
+    "        \" bda=\", m_deviceFeatures.khrBufferDeviceAddress.bufferDeviceAddress ? 1 : 0));\n"
+    "    }\n")
+replace("src/dxvk/dxvk_adapter.cpp",
+        "    m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &m_deviceFeatures.core);\n  }\n",
+        "    m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &m_deviceFeatures.core);\n"
+        + _hp_cpp + "  }\n")
 
 (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-rottr-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")

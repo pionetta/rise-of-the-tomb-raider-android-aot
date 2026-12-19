@@ -6,10 +6,13 @@
 // decoders live in hp_bc67_decode.h.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
+#include "../util/log/log.h"
+#include "../util/util_string.h"
 #include "../vulkan/vulkan_loader.h"
 #include "hp_bc67_decode.h"
 
@@ -173,6 +176,17 @@ inline std::vector<uint8_t> decode(VkFormat f, const void* src,
   if (!srcSlicePitch) srcSlicePitch = srcRowPitch * blocksY;
   uint32_t rowPitch = extent.width * bpp;
   std::vector<uint8_t> out(size_t(rowPitch) * extent.height * extent.depth);
+  // hp-diag: prove decode actually runs and produces non-black data
+  // (Mali black screen persisted after the decoder landed, 19 Dec 2026).
+  static std::atomic<uint64_t> hpCalls[8] = {};
+  static std::atomic<uint64_t> hpNonzero[8] = {};
+  int hpIdx = f == VK_FORMAT_BC6H_UFLOAT_BLOCK || f == VK_FORMAT_BC6H_SFLOAT_BLOCK ? 6
+    : f == VK_FORMAT_BC7_UNORM_BLOCK || f == VK_FORMAT_BC7_SRGB_BLOCK ? 7
+    : f == VK_FORMAT_BC4_UNORM_BLOCK || f == VK_FORMAT_BC4_SNORM_BLOCK ? 4
+    : f == VK_FORMAT_BC5_UNORM_BLOCK || f == VK_FORMAT_BC5_SNORM_BLOCK ? 5
+    : f == VK_FORMAT_BC2_UNORM_BLOCK || f == VK_FORMAT_BC2_SRGB_BLOCK ? 2
+    : f == VK_FORMAT_BC3_UNORM_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK ? 3 : 1;
+  uint64_t hpN = ++hpCalls[hpIdx];
   const uint8_t* s = reinterpret_cast<const uint8_t*>(src);
   uint8_t tmp[16 * 8];
   for (uint32_t z = 0; z < extent.depth; z++) {
@@ -191,6 +205,19 @@ inline std::vector<uint8_t> decode(VkFormat f, const void* src,
       }
     }
   }
+  uint64_t hpNz = 0;
+  for (size_t i = 0; i < out.size(); i += 64)
+    if (out[i]) hpNz++;
+  hpNonzero[hpIdx] += hpNz;
+  if (hpN <= 3 || hpN % 500 == 0)
+    Logger::warn(str::format("hp-diag bc-decode fmt=", int(f), " bc", hpIdx,
+      " call=", hpN, " extent=", extent.width, "x", extent.height, "x", extent.depth,
+      " srcPitch=", srcRowPitch, "/", srcSlicePitch,
+      " nonzeroSamples=", hpNz, "/", (out.size() + 63) / 64,
+      " totals bc1=", hpCalls[1].load(), " bc2=", hpCalls[2].load(),
+      " bc3=", hpCalls[3].load(), " bc4=", hpCalls[4].load(),
+      " bc5=", hpCalls[5].load(), " bc6=", hpCalls[6].load(),
+      " bc7=", hpCalls[7].load()));
   return out;
 }
 

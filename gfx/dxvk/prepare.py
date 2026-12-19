@@ -2153,6 +2153,21 @@ replace("src/d3d11/d3d11_swapchain.cpp",
     hp_cut::Detection d = hp_cut::detect(
       static_cast<const uint8_t*>(m_hpCutBuf->mapPtr(0)), 12,
       int(m_hpCutW), int(m_hpCutW * 4));
+    // hp-diag (Mali black screen, 19 Dec 2026): is the finished back
+    // buffer itself black, or does present lose a lit frame?
+    static uint64_t hpDiagSamples = 0;
+    if ((++hpDiagSamples % 150) == 1) {
+      const uint8_t* hpPx = static_cast<const uint8_t*>(m_hpCutBuf->mapPtr(0));
+      int hpMax = 0;
+      for (uint32_t i = 0; i < 12 * m_hpCutW * 4; i += 4) {
+        int hpM = hpPx[i] > hpPx[i + 1] ? hpPx[i] : hpPx[i + 1];
+        if (hpPx[i + 2] > hpM) hpM = hpPx[i + 2];
+        if (hpM > hpMax) hpMax = hpM;
+      }
+      Logger::warn(str::format("hp-diag backbuffer lit=", d.litPct,
+        "% content=", d.contentPct, "% maxRGB=", hpMax,
+        " left=", d.left, " right=", d.right, " presents=", m_hpCutPresents));
+    }
     if (m_hpCut.feed(d))
       Logger::warn(str::format("cutscene-stretch-v2 ", m_hpCut.activeBar ? "ON" : "OFF",
         " bar=", m_hpCut.activeBar, "px of ", m_hpCutW, "x", m_hpCutH,
@@ -2216,8 +2231,23 @@ replace("src/d3d11/d3d11_swapchain.cpp",
         "      m_blitter->presentImage(m_context.ptr(),\n"
         "        m_imageViews.at(imageIndex), VkRect2D(),\n"
         "        m_swapImageView, VkRect2D());\n",
-        "      if (i == 0)\n"
-        "        HpCutSample();\n\n"
+        "      if (i == 0) {\n"
+        "        HpCutSample();\n"
+        "        // hp-diag: magenta strip on Mali only. If the strip is\n"
+        "        // visible, present works and rendering itself is black;\n"
+        "        // if not, the present/blit path loses the frame.\n"
+        "        if (m_device->adapter()->deviceProperties().vendorID == 0x13B5\n"
+        "         && m_swapImage != nullptr && m_swapImageView != nullptr) {\n"
+        "          VkClearValue hpMagenta = {};\n"
+        "          hpMagenta.color.float32[0] = 1.0f;\n"
+        "          hpMagenta.color.float32[2] = 1.0f;\n"
+        "          hpMagenta.color.float32[3] = 1.0f;\n"
+        "          m_context->clearImageView(m_swapImageView,\n"
+        "            VkOffset3D { 0, 0, 0 },\n"
+        "            VkExtent3D { m_swapImage->info().extent.width, 12, 1 },\n"
+        "            VK_IMAGE_ASPECT_COLOR_BIT, hpMagenta);\n"
+        "        }\n"
+        "      }\n\n"
         "      m_blitter->presentImage(m_context.ptr(),\n"
         "        m_imageViews.at(imageIndex), VkRect2D(),\n"
         "        m_swapImageView, HpCutSrcRect());\n")

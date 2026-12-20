@@ -234,7 +234,7 @@ replace(D, "      enabled.core.features.vertexPipelineStoresAndAtomics        = 
 FT = "src/dxgi/dxgi_format.cpp"
 replace("src/dxgi/dxgi_format.h",
         "    std::array<DXGI_VK_FORMAT_MAPPING, 133> m_dxgiFormats;\n    std::array<DXGI_VK_FORMAT_FAMILY,  133> m_dxgiFamilies;\n",
-        "    std::array<DXGI_VK_FORMAT_MAPPING, 133> m_dxgiFormats;\n    std::array<DXGI_VK_FORMAT_FAMILY,  133> m_dxgiFamilies;\n    bool m_bcRemapped = false;\n")
+        "    std::array<DXGI_VK_FORMAT_MAPPING, 133> m_dxgiFormats;\n    std::array<DXGI_VK_FORMAT_FAMILY,  133> m_dxgiFamilies;\n    bool m_bcRemapped = false;\n    bool m_hdrRemapped = false;\n")
 replace(FT,
         "    if (!adapter->features().ext4444Formats.formatA4R4G4B4) {",
         "    if (!adapter->features().core.features.textureCompressionBC) {\n"
@@ -265,16 +265,18 @@ replace(FT,
         "      RemapColorFormat(DXGI_FORMAT_BC7_UNORM_SRGB,  VK_FORMAT_R8G8B8A8_SRGB,  id);\n"
         "    }\n\n"
         # Compute/UAV writes to B10G11R11 (c122 HDR target) and A2B10G10R10 are
-        # outside the core storage-format set and can be dropped, leaving the
-        # composite black despite ~1006 draws. CI #10 keyed this on
-        # !supported, but Mali-G720 reports the feature supported while DXVK
-        # never enabled it (log code 1010: substitution warn absent, device
-        # feature printed 0) -- so it never fired. Now: enable the feature
-        # (above) AND substitute RGBA16F, a core storage format, on every
-        # BC-less GPU regardless, so the HDR chain cannot depend on it.
-        "    if (!adapter->features().core.features.textureCompressionBC\n"
-        "     || !adapter->features().core.features.shaderStorageImageExtendedFormats) {\n"
-        "      m_bcRemapped = true;\n"
+        # outside the core storage-format set. CI #11 (log code 1011, 20 Dec
+        # 2026) enabled shaderStorageImageExtendedFormats AND forced the
+        # RGBA16F substitution on BC-less GPUs: both sessions crashed with
+        # signal 11 in libc at presents=1 (back to launcher), where code 1010
+        # ran 2701+ presents. The substitution changes the Vulkan image to
+        # 8 bytes/px while the packed DXGI format stays 4 bytes/px, and --
+        # unlike the BC remap -- no upload path converts guest data, so
+        # initial-data/UpdateSubresource/Map copies can overrun. Keep the
+        # feature enabled (that alone makes B10G11R11 storage writes legal)
+        # and substitute ONLY when the GPU does not support it.
+        "    if (!adapter->features().core.features.shaderStorageImageExtendedFormats) {\n"
+        "      m_hdrRemapped = true;\n"
         "      Logger::warn(str::format(\"hp-mali: R11G11B10/R10G10B10A2 substituted with RGBA16F (extFormats supported=\",\n"
         "        adapter->features().core.features.shaderStorageImageExtendedFormats, \")\"));\n"
         "      const VkComponentMapping id = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,\n"
@@ -288,21 +290,22 @@ replace(FT,
 # Mutable-format family must list the substituted formats, not BC ones.
 replace(FT,
         "    const size_t formatId = size_t(Format);\n\n    return formatId < m_dxgiFamilies.size()\n      ? m_dxgiFamilies[formatId]\n      : m_dxgiFamilies[0];",
-        "    if (m_bcRemapped) {\n"
+        "    if (m_bcRemapped || m_hdrRemapped) {\n"
         "      switch (Format) {\n"
         "        case DXGI_FORMAT_BC1_TYPELESS: case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC1_UNORM_SRGB:\n"
         "        case DXGI_FORMAT_BC2_TYPELESS: case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC2_UNORM_SRGB:\n"
         "        case DXGI_FORMAT_BC3_TYPELESS: case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC3_UNORM_SRGB:\n"
         "        case DXGI_FORMAT_BC7_TYPELESS: case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB:\n"
-        "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB });\n"
+        "          if (m_bcRemapped) return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB }); break;\n"
         "        case DXGI_FORMAT_BC4_TYPELESS: case DXGI_FORMAT_BC4_UNORM: case DXGI_FORMAT_BC4_SNORM:\n"
-        "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM });\n"
+        "          if (m_bcRemapped) return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM }); break;\n"
         "        case DXGI_FORMAT_BC5_TYPELESS: case DXGI_FORMAT_BC5_UNORM: case DXGI_FORMAT_BC5_SNORM:\n"
-        "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM });\n"
+        "          if (m_bcRemapped) return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM }); break;\n"
         "        case DXGI_FORMAT_BC6H_TYPELESS: case DXGI_FORMAT_BC6H_UF16: case DXGI_FORMAT_BC6H_SF16:\n"
+        "          if (m_bcRemapped) return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R16G16B16A16_SFLOAT }); break;\n"
         "        case DXGI_FORMAT_R11G11B10_FLOAT:\n"
         "        case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_UINT:\n"
-        "          return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R16G16B16A16_SFLOAT });\n"
+        "          if (m_hdrRemapped) return DXGI_VK_FORMAT_FAMILY({ VK_FORMAT_R16G16B16A16_SFLOAT }); break;\n"
         "        default: break;\n"
         "      }\n"
         "    }\n\n"

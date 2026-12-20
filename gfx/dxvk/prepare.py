@@ -2072,6 +2072,97 @@ replace("src/dxvk/dxvk_context.cpp",
         "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
         "      if (m_profFrame) m_profReadback++;\n")
 
+# ---- hp-diag RT brightness (Mali black screen, 20 Dec 2026, code 1012) ----
+# AA Off is still black and the backbuffer reads lit=0% with ~997 draws,
+# 48 render passes and 19 compute dispatches, so the fault is upstream of
+# present and not the FXAA pass. Sample the centre scanline of every
+# full-size colour target bound during a profiler snapshot frame (Mali
+# only) and log format + raw max + nonzero count after the snapshot's
+# waitForIdle. A lit HDR target (c122/c97) with a black backbuffer puts
+# the fault in the final composite; all-black targets put it earlier.
+replace("src/dxvk/dxvk_context.h",
+        "    std::vector<HpProfEntry> m_profEntries;\n",
+        "    std::vector<HpProfEntry> m_profEntries;\n"
+        "    struct HpRtSample { Rc<DxvkImageView> view; uint32_t fmt, w, h, elem; };\n"
+        "    std::vector<HpRtSample> m_hpRtSamples;\n"
+        "    Rc<DxvkBuffer> m_hpRtBuf;\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "      m_profOpenRp = -1;\n    }\n  }",
+        "      m_profOpenRp = -1;\n    }\n"
+        "    if (m_profSnap && m_state.om.framebuffer != nullptr\n"
+        "     && m_device->adapter()->deviceProperties().vendorID == 0x13B5\n"
+        "     && m_hpRtSamples.size() < 64) {\n"
+        "      for (uint32_t ci = 0; ci < MaxNumRenderTargets; ci++) {\n"
+        "        const DxvkAttachment& att = m_state.om.framebuffer->getColorTarget(ci);\n"
+        "        if (att.view == nullptr) continue;\n"
+        "        uint32_t mip = att.view->subresources().baseMipLevel;\n"
+        "        uint32_t w = std::max(1u, att.view->image()->info().extent.width >> mip);\n"
+        "        uint32_t h = std::max(1u, att.view->image()->info().extent.height >> mip);\n"
+        "        if (w < 480 || h < 224 || w > 1920) continue;\n"
+        "        bool dup = false;\n"
+        "        for (auto& s : m_hpRtSamples) if (s.view == att.view) { dup = true; break; }\n"
+        "        if (!dup && m_hpRtSamples.size() < 64)\n"
+        "          m_hpRtSamples.push_back({ att.view, uint32_t(att.view->info().format), w, h,\n"
+        "            att.view->formatInfo()->elementSize });\n"
+        "      }\n"
+        "    }\n  }")
+replace("src/dxvk/dxvk_context.cpp",
+        "    if (m_profSnap && m_profPool) {\n"
+        "      this->flushCommandList();\n"
+        "      m_device->waitForIdle();\n",
+        "    if (m_profSnap && m_profPool) {\n"
+        "      if (!m_hpRtSamples.empty()) {\n"
+        "        this->spillRenderPass(false);\n"
+        "        if (m_hpRtBuf == nullptr) {\n"
+        "          DxvkBufferCreateInfo bufInfo;\n"
+        "          bufInfo.size   = VkDeviceSize(64) * 1920 * 8;\n"
+        "          bufInfo.usage  = VK_BUFFER_USAGE_TRANSFER_DST_BIT;\n"
+        "          bufInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;\n"
+        "          bufInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;\n"
+        "          m_hpRtBuf = m_device->createBuffer(bufInfo,\n"
+        "            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT\n"
+        "            | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);\n"
+        "        }\n"
+        "        for (size_t i = 0; i < m_hpRtSamples.size(); i++) {\n"
+        "          auto& s = m_hpRtSamples[i];\n"
+        "          VkImageSubresourceLayers layers = { VK_IMAGE_ASPECT_COLOR_BIT,\n"
+        "            s.view->subresources().baseMipLevel,\n"
+        "            s.view->subresources().baseArrayLayer, 1 };\n"
+        "          this->copyImageToBuffer(m_hpRtBuf, VkDeviceSize(i) * 1920 * 8,\n"
+        "            VkDeviceSize(s.w * s.elem), VkDeviceSize(s.w * s.elem),\n"
+        "            s.view->image(), layers,\n"
+        "            VkOffset3D { 0, int32_t(s.h / 2), 0 },\n"
+        "            VkExtent3D { s.w, 1, 1 });\n"
+        "        }\n"
+        "      }\n"
+        "      this->flushCommandList();\n"
+        "      m_device->waitForIdle();\n"
+        "      if (!m_hpRtSamples.empty() && m_hpRtBuf != nullptr) {\n"
+        "        const uint8_t* base = static_cast<const uint8_t*>(m_hpRtBuf->mapPtr(0));\n"
+        "        for (size_t i = 0; i < m_hpRtSamples.size(); i++) {\n"
+        "          auto& s = m_hpRtSamples[i];\n"
+        "          const uint8_t* row = base + i * 1920 * 8;\n"
+        "          uint32_t rawMax = 0, nonzero = 0;\n"
+        "          for (uint32_t x = 0; x < s.w; x++) {\n"
+        "            uint32_t v = 0;\n"
+        "            if (s.fmt == 122) { uint32_t p; std::memcpy(&p, row + x * 4, 4);\n"
+        "              v = std::max({ p & 0x7FFu, (p >> 11) & 0x7FFu, (p >> 22) & 0x3FFu }); }\n"
+        "            else if (s.fmt == 64) { uint32_t p; std::memcpy(&p, row + x * 4, 4);\n"
+        "              v = std::max({ p & 0x3FFu, (p >> 10) & 0x3FFu, (p >> 20) & 0x3FFu }); }\n"
+        "            else if (s.elem == 8) { for (int c = 0; c < 3; c++) { uint16_t hf;\n"
+        "              std::memcpy(&hf, row + x * 8 + c * 2, 2); v = std::max(v, uint32_t(hf & 0x7FFFu)); } }\n"
+        "            else if (s.elem == 4) { v = std::max({ uint32_t(row[x*4]), uint32_t(row[x*4+1]), uint32_t(row[x*4+2]) }); }\n"
+        "            else if (s.elem == 2) { uint16_t hf; std::memcpy(&hf, row + x * 2, 2); v = hf & 0x7FFFu; }\n"
+        "            else { v = row[x * s.elem]; }\n"
+        "            if (v) nonzero++;\n"
+        "            if (v > rawMax) rawMax = v;\n"
+        "          }\n"
+        "          Logger::warn(str::format(\"hp-diag rt fmt=\", s.fmt, \" \", s.w, \"x\", s.h,\n"
+        "            \" elem=\", s.elem, \" rawMax=\", rawMax, \" nonzero=\", nonzero, \"/\", s.w));\n"
+        "        }\n"
+        "        m_hpRtSamples.clear();\n"
+        "      }\n")
+
 # ---- gfx-perf-v2: profiler attachment formats/layouts + GPU gap, stencil ops ----
 # The 2026-12-15 log shows the expensive passes but not what they render into:
 # DXVK 1.9 keeps every UAV-capable image in VK_IMAGE_LAYOUT_GENERAL for life

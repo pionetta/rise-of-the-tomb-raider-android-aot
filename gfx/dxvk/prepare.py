@@ -2103,7 +2103,7 @@ replace("src/dxvk/dxvk_context.cpp",
         "        for (auto& s : m_hpRtSamples) if (s.view == att.view) { dup = true; break; }\n"
         "        if (!dup && m_hpRtSamples.size() < 64)\n"
         "          m_hpRtSamples.push_back({ att.view, uint32_t(att.view->info().format), w, h,\n"
-        "            imageFormatInfo(att.view->info().format)->elementSize });\n"
+        "            uint32_t(imageFormatInfo(att.view->info().format)->elementSize) });\n"
         "      }\n"
         "    }\n  }")
 replace("src/dxvk/dxvk_context.cpp",
